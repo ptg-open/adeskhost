@@ -21,13 +21,25 @@
         </form>
         <div id="controls" hidden>
             <button type="button" id="keyboard" aria-controls="keyboard-field" aria-expanded="false">Keyboard</button>
+            <div id="view-controls" role="group" aria-label="Desktop view">
+                <button type="button" id="pan" aria-controls="desktop" aria-pressed="false" disabled>Pan</button>
+                <button type="button" id="zoom-out" aria-label="Zoom out" disabled>−</button>
+                <output id="zoom-level" aria-label="Zoom level">100%</output>
+                <button type="button" id="zoom-in" aria-label="Zoom in" disabled>+</button>
+                <button type="button" id="zoom-fit" disabled>Fit</button>
+            </div>
             <button type="button" id="disconnect">Disconnect</button>
         </div>
         <div id="keyboard-field" hidden>
             <label for="keyboard-input">Send text to the desktop</label>
             <input id="keyboard-input" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
         </div>
-        <div id="desktop" aria-label="Remote desktop" hidden></div>
+        <div id="desktop" role="region" aria-label="Remote desktop" hidden>
+            <div id="desktop-scroll">
+                <div id="desktop-content"></div>
+            </div>
+            <div id="pan-surface" role="region" tabindex="0" aria-label="Pan the desktop with the arrow keys. Press Escape to return to remote input." hidden></div>
+        </div>
         <noscript>Enable JavaScript to use the viewer.</noscript>
     </main>
 </body>

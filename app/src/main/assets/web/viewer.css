@@ -5,6 +5,21 @@
     color: #edf5f0;
 }
 
+#desktop-scroll, #pan-surface {
+    position: absolute;
+    inset: 0;
+}
+
+#desktop-scroll { overflow: hidden; }
+
+#desktop-content {
+    width: var(--desktop-scale, 100%);
+    height: var(--desktop-scale, 100%);
+}
+
+#pan-surface { touch-action: none; }
+#pan-surface:focus-visible { outline-offset: -3px; }
+
 body { margin: 0; }
 [hidden] { display: none !important; }
 
@@ -23,12 +38,20 @@ h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.5rem); }
 p { color: #b4cbbe; margin-block: 4px 0; }
 #host-version { font-size: 0.875rem; }
 
-form, #controls, #keyboard-field {
+form, #controls, #view-controls, #keyboard-field {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
 }
+
+#zoom-level {
+    min-inline-size: 4ch;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+#pan[aria-pressed="true"] { background: #edf5f0; }
 
 button, input {
     min-height: 44px;
@@ -50,6 +73,7 @@ input { min-width: 8rem; max-width: 100%; background: #1b2c25; }
 :focus-visible { outline: 2px solid #b8e0cb; outline-offset: 3px; }
 
 #desktop {
+    position: relative;
     flex: 1 0 auto;
     width: 100%;
     aspect-ratio: 16 / 9;
