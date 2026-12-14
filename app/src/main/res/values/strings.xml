@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name" translatable="false">ADeskHost</string>
+    <string name="app_version">Version %1$s</string>
+    <string name="logs_title">Logs</string>
+    <string name="logs_back">Back</string>
+    <string name="logs_clear">Clear logs</string>
+    <string name="logs_empty">No events yet</string>
+    <string name="logs_host">Host</string>
+    <string name="logs_row">%1$s · %2$s · %3$s</string>
+</resources>

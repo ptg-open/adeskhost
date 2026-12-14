@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ADeskHost</title>
+    <link rel="stylesheet" href="/vnc/assets/viewer.css">
+    <script type="module" src="/vnc/assets/viewer.js"></script>
+</head>
+<body>
+    <main>
+        <header>
+            <h1>ADeskHost</h1>
+            <p id="host-version">Version {{HOST_VERSION}}</p>
+            <p id="status" role="status" aria-live="polite">Loading viewer…</p>
+        </header>
+        <form id="connect">
+            <label for="username">Username</label>
+            <input id="username" type="text" maxlength="128" autocomplete="username" required disabled>
+            <button type="submit" id="connect-button" disabled>Connect</button>
+        </form>
+        <div id="controls" hidden>
+            <button type="button" id="keyboard" aria-controls="keyboard-field" aria-expanded="false">Keyboard</button>
+            <button type="button" id="disconnect">Disconnect</button>
+        </div>
+        <div id="keyboard-field" hidden>
+            <label for="keyboard-input">Send text to the desktop</label>
+            <input id="keyboard-input" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        <div id="desktop" aria-label="Remote desktop" hidden></div>
+        <noscript>Enable JavaScript to use the viewer.</noscript>
+    </main>
+</body>
+</html>
