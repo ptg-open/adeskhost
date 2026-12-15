@@ -42,8 +42,11 @@ internal enum class ShizukuSetup(val message: String) {
 
 internal class ExternalDesktop(
     context: Context,
+    override val resolution: DesktopResolution,
     private val onFrame: () -> Unit,
 ) : Desktop {
+    private val width = resolution.width
+    private val height = resolution.height
     private val app = context.applicationContext
     private val displayManager = app.getSystemService(DisplayManager::class.java)
     private val closed = AtomicBoolean()
@@ -52,7 +55,7 @@ internal class ExternalDesktop(
     private val helperReady = CompletableFuture<IDesktopAccess>()
     private val lost = CompletableFuture<String>()
     private val frame = AtomicReference<IntArray?>()
-    private val cursor = AtomicReference(WIDTH / 2 to HEIGHT / 2)
+    private val cursor = AtomicReference(width / 2 to height / 2)
     private var renderedFrame: IntArray? = null
     private var renderedCursor: Pair<Int, Int>? = null
     private var renderedPixels: IntArray? = null
@@ -82,7 +85,7 @@ internal class ExternalDesktop(
             val position = cursor.get()
             if (renderedFrame === source && renderedCursor == position) return checkNotNull(renderedPixels)
             return source.copyOf().also { pixels ->
-                DesktopCursor.paint(pixels, position.first, position.second)
+                DesktopCursor.paint(pixels, resolution, position.first, position.second)
                 renderedFrame = source
                 renderedCursor = position
                 renderedPixels = pixels
@@ -159,15 +162,15 @@ internal class ExternalDesktop(
             val thread = HandlerThread("ADeskHost display frames").apply { start() }
             captureThread = thread
             val handler = Handler(thread.looper)
-            val staging = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 2)
+            val staging = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             stagingReader = staging
             staging.setOnImageAvailableListener({ discardStartupFrames(it) }, handler)
-            val capture = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3)
+            val capture = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
             reader = capture
             displayManager.registerDisplayListener(displayListener, handler)
             displayListenerRegistered = true
 
-            val id = access.open(staging.surface, binderOwner)
+            val id = access.open(staging.surface, binderOwner, width, height)
             if (closed.get()) return
             gate.select(id)
             desktopId = id
@@ -258,17 +261,17 @@ internal class ExternalDesktop(
         Settings.Secure.getInt(app.contentResolver, "mirror_built_in_display", 0) != 0
 
     private fun readPixels(image: Image): IntArray {
-        check(image.width == WIDTH && image.height == HEIGHT && image.planes.size == 1)
+        check(image.width == width && image.height == height && image.planes.size == 1)
         val plane = image.planes.single()
         check(plane.pixelStride >= 4)
         val data = plane.buffer
         val base = data.position()
-        val result = IntArray(WIDTH * HEIGHT)
+        val result = IntArray(width * height)
         if (plane.pixelStride == 4 && plane.rowStride % 4 == 0) {
             val words = data.slice().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
-            for (y in 0 until HEIGHT) {
+            for (y in 0 until height) {
                 words.position(y * (plane.rowStride / 4))
-                words.get(result, y * WIDTH, WIDTH)
+                words.get(result, y * width, width)
             }
             for (index in result.indices) {
                 val rgba = result[index]
@@ -276,14 +279,14 @@ internal class ExternalDesktop(
             }
             return result
         }
-        for (y in 0 until HEIGHT) {
+        for (y in 0 until height) {
             val stride = base + y * plane.rowStride
-            for (x in 0 until WIDTH) {
+            for (x in 0 until width) {
                 val at = stride + x * plane.pixelStride
                 val red = data.get(at).toInt() and 255
                 val green = data.get(at + 1).toInt() and 255
                 val blue = data.get(at + 2).toInt() and 255
-                result[y * WIDTH + x] = (red shl 16) or (green shl 8) or blue
+                result[y * width + x] = (red shl 16) or (green shl 8) or blue
             }
         }
         return result

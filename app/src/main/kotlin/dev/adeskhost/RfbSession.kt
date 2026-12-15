@@ -16,14 +16,12 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
-internal const val WIDTH = 1280
-internal const val HEIGHT = 720
-
 internal data class Viewer(val username: String, val ip: String)
 
 private val DESKTOP_READY = CompletableFuture.completedFuture<String?>(null)
 
 internal interface Desktop : AutoCloseable {
+    val resolution: DesktopResolution get() = DesktopResolution.HD
     val readiness: CompletableFuture<String?> get() = DESKTOP_READY
     fun onLost(callback: (String) -> Unit) {}
     override fun close() {}
@@ -121,8 +119,8 @@ internal class RfbSession(private val desktops: DesktopFactory) {
             output.flush()
             input.readUnsignedByte() // ClientInit shared flag. The host has reserved its only slot.
             if (!sessions.connected(slot, viewer)) return
-            output.writeShort(WIDTH)
-            output.writeShort(HEIGHT)
+            output.writeShort(desktop.resolution.width)
+            output.writeShort(desktop.resolution.height)
             PixelFormat.DEFAULT.write(output)
             output.writeString("ADeskHost")
             output.flush()
@@ -155,6 +153,8 @@ internal class RfbSession(private val desktops: DesktopFactory) {
     }
 
     private fun readMessages(input: DataInputStream, desktop: Desktop, updates: FrameUpdates) {
+        val width = desktop.resolution.width
+        val height = desktop.resolution.height
         while (true) {
             when (input.readUnsignedByte()) {
                 0 -> {
@@ -177,10 +177,10 @@ internal class RfbSession(private val desktops: DesktopFactory) {
                 }
                 3 -> {
                     val incremental = input.readUnsignedByte() != 0
-                    val left = input.readUnsignedShort().coerceAtMost(WIDTH)
-                    val top = input.readUnsignedShort().coerceAtMost(HEIGHT)
-                    val right = (left + input.readUnsignedShort()).coerceAtMost(WIDTH)
-                    val bottom = (top + input.readUnsignedShort()).coerceAtMost(HEIGHT)
+                    val left = input.readUnsignedShort().coerceAtMost(width)
+                    val top = input.readUnsignedShort().coerceAtMost(height)
+                    val right = (left + input.readUnsignedShort()).coerceAtMost(width)
+                    val bottom = (top + input.readUnsignedShort()).coerceAtMost(height)
                     updates.request(Region(left, top, right, bottom), incremental)
                 }
                 4 -> {
@@ -193,8 +193,8 @@ internal class RfbSession(private val desktops: DesktopFactory) {
                 }
                 5 -> {
                     val buttons = input.readUnsignedByte()
-                    val x = input.readUnsignedShort().coerceAtMost(WIDTH - 1)
-                    val y = input.readUnsignedShort().coerceAtMost(HEIGHT - 1)
+                    val x = input.readUnsignedShort().coerceAtMost(width - 1)
+                    val y = input.readUnsignedShort().coerceAtMost(height - 1)
                     val start = ViewerTiming.start()
                     desktop.pointer(x, y, buttons)
                     ViewerTiming.record("pointer_input", start)

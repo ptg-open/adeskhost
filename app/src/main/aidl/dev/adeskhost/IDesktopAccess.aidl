@@ -9,7 +9,7 @@ interface IDesktopAccess {
     const int LAUNCHER_WRONG_DISPLAY = -3;
     const int LAUNCHER_TIMEOUT = -4;
 
-    int open(in Surface staging, IBinder owner) = 0;
+    int open(in Surface staging, IBinder owner, int width, int height) = 0;
     int startNativeDesktop(in Surface stream) = 1;
     boolean isNativeDesktop(int displayId) = 2;
     void pointer(int x, int y, int buttons, int scroll) = 3;

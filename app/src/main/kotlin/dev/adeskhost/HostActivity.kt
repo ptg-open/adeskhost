@@ -35,6 +35,7 @@ class HostActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
     private val approvals by lazy { ApprovalStorage.open(this) }
+    private val resolutions by lazy { ResolutionStorage(this) }
     private var screen = HostScreen()
     private var selection = Remember.NEVER
     private var requestedTransport = Transport.VNC
@@ -170,6 +171,24 @@ class HostActivity : Activity() {
                 }
                 button("Deny") { command(HostService.DENY, pending.id) }
             }
+        }
+
+        card("Desktop resolution") {
+            addView(text("Applies on the next connection.", 15f, MUTED))
+            val selected = resolutions.selected
+            val choices = RadioGroup(context)
+            for (resolution in DesktopResolution.entries) {
+                choices.addView(RadioButton(context).apply {
+                    id = View.generateViewId()
+                    text = resolution.label
+                    isChecked = resolution == selected
+                    minHeight = dp(48)
+                    setTextColor(INK)
+                    buttonTintList = ColorStateList.valueOf(ACCENT)
+                    setOnClickListener { resolutions.selected = resolution }
+                })
+            }
+            addView(choices)
         }
 
         endpointCard(Transport.VNC, screen.vnc)

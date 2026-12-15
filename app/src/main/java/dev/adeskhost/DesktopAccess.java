@@ -26,8 +26,6 @@ import java.util.Map;
 /** Shizuku UserService. The application supplies a surface and owns the one disposable display. */
 @Keep
 public final class DesktopAccess extends IDesktopAccess.Stub {
-    private static final int WIDTH = RfbSessionKt.WIDTH;
-    private static final int HEIGHT = RfbSessionKt.HEIGHT;
     private static final int SHELL_UID = 2000;
     private static final String SHELL_PACKAGE = "com.android.shell";
     private static final int DESKTOP_FLAGS =
@@ -47,6 +45,8 @@ public final class DesktopAccess extends IDesktopAccess.Stub {
     private final Map<Integer, HeldKey> keys = new HashMap<>();
     private IBinder owner;
     private VirtualDisplay desktop;
+    private int width;
+    private int height;
     private Surface surface;
     private NativeDesktop nativeDesktop;
     private boolean streaming;
@@ -71,12 +71,15 @@ public final class DesktopAccess extends IDesktopAccess.Stub {
 
     @Override
     @SuppressLint("WrongConstant") // Display flags available to Android's shell on the Android 17 pilot.
-    public synchronized int open(Surface staging, IBinder sessionOwner) {
+    public synchronized int open(Surface staging, IBinder sessionOwner, int width, int height) {
         requireApp();
         if (Process.myUid() != SHELL_UID) throw new IllegalStateException("Start Shizuku with wireless debugging");
         if (desktop != null || owner != null) throw new IllegalStateException("Desktop already open");
         if (staging == null || !staging.isValid() || sessionOwner == null) {
             throw new IllegalArgumentException("Desktop surface or owner unavailable");
+        }
+        if (!DesktopResolution.isSupported(width, height)) {
+            throw new IllegalArgumentException("Unsupported desktop resolution");
         }
 
         long identity = Binder.clearCallingIdentity();
@@ -89,14 +92,16 @@ public final class DesktopAccess extends IDesktopAccess.Stub {
             var constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
             constructor.setAccessible(true);
             var displays = constructor.newInstance(shell);
-            desktop = displays.createVirtualDisplay("ADeskHost", WIDTH, HEIGHT, 160, surface,
+            desktop = displays.createVirtualDisplay("ADeskHost", width, height, 160, surface,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DESKTOP_FLAGS);
             int id = displayId();
             nativeDesktop.hideDesktopIme(id);
-            mouseX = WIDTH / 2;
-            mouseY = HEIGHT / 2;
+            this.width = width;
+            this.height = height;
+            mouseX = width / 2;
+            mouseY = height / 2;
             return id;
         } catch (Exception error) {
             release();
@@ -159,7 +164,7 @@ public final class DesktopAccess extends IDesktopAccess.Stub {
     @Override
     public synchronized void pointer(int x, int y, int buttons, int scroll) {
         requireApp();
-        if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT || (buttons & ~7) != 0 || Math.abs((long) scroll) > 1) {
+        if (x < 0 || x >= width || y < 0 || y >= height || (buttons & ~7) != 0 || Math.abs((long) scroll) > 1) {
             throw new IllegalArgumentException("Invalid pointer input");
         }
         long identity = Binder.clearCallingIdentity();
@@ -286,6 +291,8 @@ public final class DesktopAccess extends IDesktopAccess.Stub {
             keys.clear();
             mouseButtons = 0;
             mouseDownTime = 0;
+            width = 0;
+            height = 0;
             injector = null;
             nativeDesktop = null;
             if (surface != null) {

@@ -78,7 +78,8 @@ internal class FrameUpdates(private val allowLocalCursor: Boolean = false) {
     }
 
     fun sendFrames(output: DataOutputStream, desktop: Desktop) {
-        val sent = IntArray(WIDTH * HEIGHT)
+        val width = desktop.resolution.width
+        val sent = IntArray(width * desktop.resolution.height)
         var lastSequence = -1L
         var lastFormatGeneration = -1
         var firstUpdate = true
@@ -104,7 +105,7 @@ internal class FrameUpdates(private val allowLocalCursor: Boolean = false) {
                 val regions = when {
                     area.empty -> emptyList()
                     firstUpdate || !update.request.incremental -> listOf(area)
-                    else -> dirtyRegions(checkNotNull(previousModePixels), sent, area, update.format.bytes)
+                    else -> dirtyRegions(checkNotNull(previousModePixels), sent, width, area, update.format.bytes)
                 }
                 val ready = synchronized(lock) {
                     if (closed) return
@@ -143,15 +144,15 @@ internal class FrameUpdates(private val allowLocalCursor: Boolean = false) {
                     output.writeInt(if (useZrle) ZRLE_ENCODING else RAW_ENCODING)
                     bytes += RECT_HEADER_BYTES
                     if (useZrle) {
-                        val encoder = compressor ?: ZrleWriter().also { compressor = it }
+                        val encoder = compressor ?: ZrleWriter(width).also { compressor = it }
                         bytes += encoder.write(output, pixels, region, update.format)
                     } else {
-                        writeRaw(output, pixels, region, update.format)
+                        writeRaw(output, pixels, width, region, update.format)
                         bytes += region.area * update.format.bytes
                     }
                     for (y in region.top until region.bottom) {
                         for (x in region.left until region.right) {
-                            val at = y * WIDTH + x
+                            val at = y * width + x
                             sent[at] = pixels[at] or OPAQUE
                         }
                     }
@@ -172,7 +173,9 @@ internal class FrameUpdates(private val allowLocalCursor: Boolean = false) {
     )
 }
 
-private fun dirtyRegions(pixels: IntArray, sent: IntArray, area: Region, bytesPerPixel: Int): List<Region>? {
+private fun dirtyRegions(
+    pixels: IntArray, sent: IntArray, stride: Int, area: Region, bytesPerPixel: Int,
+): List<Region>? {
     val rectangles = ArrayList<Region>()
     var bounds: Region? = null
     var splitCost = 0
@@ -186,7 +189,7 @@ private fun dirtyRegions(pixels: IntArray, sent: IntArray, area: Region, bytesPe
             var bottom = tileTop
             for (y in tileTop until tileBottom) {
                 for (x in tileLeft until tileRight) {
-                    val index = y * WIDTH + x
+                    val index = y * stride + x
                     if ((pixels[index] or OPAQUE) == sent[index]) continue
                     left = minOf(left, x)
                     top = minOf(top, y)
@@ -212,16 +215,16 @@ private fun dirtyRegions(pixels: IntArray, sent: IntArray, area: Region, bytesPe
     }
 }
 
-private fun writeRaw(output: DataOutputStream, pixels: IntArray, region: Region, format: PixelFormat) {
+private fun writeRaw(output: DataOutputStream, pixels: IntArray, stride: Int, region: Region, format: PixelFormat) {
     val line = ByteArray(region.width * format.bytes)
     for (y in region.top until region.bottom) {
-        val start = y * WIDTH + region.left
+        val start = y * stride + region.left
         for (x in 0 until region.width) format.encode(pixels[start + x], line, x * format.bytes)
         output.write(line)
     }
 }
 
-private class ZrleWriter : AutoCloseable {
+private class ZrleWriter(private val stride: Int) : AutoCloseable {
     private val stream = Deflater(Deflater.BEST_SPEED)
     private val tile = ByteArray(1 + TILE_SIZE * TILE_SIZE * 3)
     private val buffer = ByteArray(8192)
@@ -231,12 +234,12 @@ private class ZrleWriter : AutoCloseable {
         compressed.reset()
         for (top in region.top until region.bottom step TILE_SIZE) {
             for (left in region.left until region.right step TILE_SIZE) {
-                val first = pixels[top * WIDTH + left] and 0xffffff
+                val first = pixels[top * stride + left] and 0xffffff
                 var solid = true
                 var length = 1
                 for (y in top until minOf(top + TILE_SIZE, region.bottom)) {
                     for (x in left until minOf(left + TILE_SIZE, region.right)) {
-                        val pixel = pixels[y * WIDTH + x] and 0xffffff
+                        val pixel = pixels[y * stride + x] and 0xffffff
                         solid = solid && pixel == first
                         format.encodeCompact(pixel, tile, length)
                         length += 3

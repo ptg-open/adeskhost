@@ -19,6 +19,8 @@ The APK is a debug build for sideloading. The first hardware target is a Pixel 8
 2. Open ADeskHost and start the viewer you want. When prompted, grant ADeskHost access in Shizuku and allow local network and notification access.
 3. Connect and approve the viewer from the unlocked phone. When Android’s desktop appears, use its taskbar to open apps and its window controls to move, resize, or close them. Disconnecting closes that desktop and its windows.
 
+On the phone, choose **Desktop resolution** for the next browser or VNC connection. **720p (1280 × 720)** is the default. **1080p (1920 × 1080)** gives more desktop space. To apply a new choice, disconnect and reconnect the viewer.
+
 If desktop startup fails, check that Shizuku is running in wireless debugging mode with access granted to ADeskHost. Your Android 17 build must support desktop mode on virtual displays. Enable desktop windowing if your build offers that option and turn off **Mirror built-in display** if it is on. Android controls which apps can open and resize on an external display. The **Logs** screen shows startup and teardown events.
 
 ## Connect from a browser

@@ -19,11 +19,11 @@ internal object DesktopCursor {
         }
     }
 
-    fun paint(pixels: IntArray, x: Int, y: Int) {
-        for (row in 0 until minOf(ARROW_HEIGHT, HEIGHT - y)) {
-            for (column in 0 until minOf(ARROW_WIDTH, WIDTH - x)) {
+    fun paint(pixels: IntArray, resolution: DesktopResolution, x: Int, y: Int) {
+        for (row in 0 until minOf(ARROW_HEIGHT, resolution.height - y)) {
+            for (column in 0 until minOf(ARROW_WIDTH, resolution.width - x)) {
                 val pixel = arrow[row * ARROW_WIDTH + column]
-                if (pixel != TRANSPARENT) pixels[(y + row) * WIDTH + x + column] = pixel
+                if (pixel != TRANSPARENT) pixels[(y + row) * resolution.width + x + column] = pixel
             }
         }
     }

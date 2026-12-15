@@ -59,6 +59,7 @@ class HostService : Service() {
     private val background = Executors.newSingleThreadExecutor()
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private val resolutions by lazy { ResolutionStorage(this) }
     private val logs = HostLogs.app
     private val endpoints = EnumMap<Transport, Endpoint>(Transport::class.java)
     private val errors = EnumMap<Transport, String>(Transport::class.java)
@@ -201,7 +202,7 @@ class HostService : Service() {
         background.execute {
             val result = runCatching {
                 val tls = HostCertificate(this).forAddress(address)
-                val desktops = DesktopFactory { onFrame -> ExternalDesktop(this, onFrame) }
+                val desktops = DesktopFactory { onFrame -> ExternalDesktop(this, resolutions.selected, onFrame) }
                 when (transport) {
                     Transport.VNC -> {
                         val server = HostServer(address, link.prefixLength, tls, owner, desktops, logs, onFailure)

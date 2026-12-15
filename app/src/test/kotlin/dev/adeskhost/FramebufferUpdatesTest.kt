@@ -16,15 +16,30 @@ import java.util.zip.Inflater
 import kotlin.concurrent.thread
 
 class FramebufferUpdatesTest {
+    @Test
+    fun resolutionPreferenceDefaultsAndCursorFitsAtEitherCornerSize() {
+        assertEquals(DesktopResolution.HD, DesktopResolution.fromPreference(null))
+        assertEquals(DesktopResolution.HD, DesktopResolution.fromPreference(1440))
+        assertEquals(DesktopResolution.FULL_HD, DesktopResolution.fromPreference(1080))
+        assertFalse(DesktopResolution.isSupported(1280, 1080))
+        for (size in DesktopResolution.entries) {
+            assertTrue(DesktopResolution.isSupported(size.width, size.height))
+            val pixels = IntArray(size.width * size.height) { 0x173859 }
+            DesktopCursor.paint(pixels, size, size.width - 1, size.height - 1)
+            assertEquals(0, pixels.last())
+            assertEquals(0x173859, pixels[pixels.lastIndex - 1])
+        }
+    }
+
     @Test(timeout = 10_000)
     fun distantChangesSendOnlyTheirChangedPixelsInsideAnIncrementalRequest() = Writer().use { writer ->
         val request = Region(5, 7, 915, 15)
         writer.request(request)
         assertEquals(request, writer.readUpdate().single().region)
         writer.publish(writer.pixels.copyOf().apply {
-            this[7 * WIDTH + 5] = 0x7f4321
-            this[14 * WIDTH + 914] = 0x042650
-            this[14 * WIDTH + 915] = 0x123456
+            this[7 * DesktopResolution.HD.width + 5] = 0x7f4321
+            this[14 * DesktopResolution.HD.width + 914] = 0x042650
+            this[14 * DesktopResolution.HD.width + 915] = 0x123456
         })
         writer.request(request, incremental = true)
         val changes = writer.readUpdate()
@@ -34,9 +49,15 @@ class FramebufferUpdatesTest {
     }
 
     @Test(timeout = 10_000)
-    fun preservesZrleStreamAcrossRawUpdatesAndPixelFormatChanges() = Writer().use { writer ->
-        val large = Region(1, 2, 261, 144)
-        val small = Region(2, 3, 3, 4)
+    fun preservesZrleStreamAcrossRawUpdatesAndPixelFormatChanges() {
+        for (resolution in DesktopResolution.entries) verifyZrle(resolution)
+    }
+
+    private fun verifyZrle(resolution: DesktopResolution) = Writer(resolution).use { writer ->
+        val width = resolution.width
+        val height = resolution.height
+        val large = Region(width - 260, height - 142, width, height)
+        val small = Region(width - 1, height - 1, width, height)
         val rgb = PixelFormat.DEFAULT.copy(redShift = 0, blueShift = 16)
         val bigEndian = PixelFormat.DEFAULT.copy(bigEndian = true)
         val inflater = Inflater()
@@ -44,10 +65,10 @@ class FramebufferUpdatesTest {
             writer.updates.setEncodings(zrle = true)
             writer.updates.setFormat(rgb)
             writer.publish(writer.pixels.copyOf().apply {
-                this[2 * WIDTH + 2] = 0x654321
+                this[large.top * width + large.left + 1] = 0x654321
             })
             writer.request(large)
-            decodeZrle(writer.readUpdate().single(), inflater, writer.pixels, rgb)
+            decodeZrle(writer.readUpdate().single(), inflater, writer.pixels, width, rgb)
             writer.request(small)
             val raw = writer.readUpdate().single()
             assertEquals(0, raw.encoding)
@@ -56,7 +77,7 @@ class FramebufferUpdatesTest {
             // A 16-bit pixel format uses Raw even when the client advertises ZRLE.
             val rgb565 = PixelFormat(16, 16, false, 31, 63, 31, 11, 5, 0)
             writer.updates.setFormat(rgb565)
-            val wide = Region(0, 0, WIDTH, 64)
+            val wide = Region(0, 0, width, 64)
             writer.request(wide, incremental = true)
             val fallback = writer.readUpdate(bytesPerPixel = 2).single()
             assertEquals(0, fallback.encoding)
@@ -64,9 +85,9 @@ class FramebufferUpdatesTest {
             assertEquals(wide.area * 2, fallback.bytes.size)
 
             writer.updates.setFormat(bigEndian)
-            writer.publish(IntArray(WIDTH * HEIGHT) { address -> if (address % 4 == 0) 0x102045 else 0x705030 })
+            writer.publish(IntArray(width * height) { address -> if (address % 4 == 0) 0x102045 else 0x705030 })
             writer.request(large)
-            decodeZrle(writer.readUpdate().single(), inflater, writer.pixels, bigEndian)
+            decodeZrle(writer.readUpdate().single(), inflater, writer.pixels, width, bigEndian)
             writer.updates.setEncodings(zrle = false)
             writer.request(large)
             assertEquals(0, writer.readUpdate().single().encoding)
@@ -77,7 +98,7 @@ class FramebufferUpdatesTest {
 
     @Test(timeout = 10_000)
     fun stalledWriterUsesLatestPixelsForTheNextPendingRequest() = Writer().use { writer ->
-        val full = Region(0, 0, WIDTH, HEIGHT)
+        val full = Region(0, 0, DesktopResolution.HD.width, DesktopResolution.HD.height)
         val pixel = Region(0, 0, 1, 1)
         writer.request(full)
         // The pipe cannot hold a full Raw update. The initial snapshot is already in flight.
@@ -89,7 +110,7 @@ class FramebufferUpdatesTest {
         assertArrayEquals(byteArrayOf(0x12, 0x78, 0x56, 0), writer.readUpdate().single().bytes)
     }
 
-    private fun decodeZrle(rectangle: Rectangle, inflater: Inflater, source: IntArray, format: PixelFormat) {
+    private fun decodeZrle(rectangle: Rectangle, inflater: Inflater, source: IntArray, stride: Int, format: PixelFormat) {
         assertEquals(ZRLE_ENCODING, rectangle.encoding)
         val region = rectangle.region
         val unpacked = ByteArray(region.area * 4)
@@ -105,7 +126,7 @@ class FramebufferUpdatesTest {
                 val solid = if (kind == 1) tiles.readNBytes(3) else null
                 for (y in top until minOf(top + 64, region.bottom)) {
                     for (x in left until minOf(left + 64, region.right)) {
-                        format.encode(source[y * WIDTH + x], expected, 0)
+                        format.encode(source[y * stride + x], expected, 0)
                         val rgb = solid ?: tiles.readNBytes(3)
                         assertArrayEquals(expected.copyOfRange(if (format.bigEndian) 1 else 0, if (format.bigEndian) 4 else 3), rgb)
                     }
@@ -117,10 +138,10 @@ class FramebufferUpdatesTest {
 
     private data class Rectangle(val region: Region, val encoding: Int, val bytes: ByteArray)
 
-    private class Writer : AutoCloseable {
+    private class Writer(private val size: DesktopResolution = DesktopResolution.HD) : AutoCloseable {
         val updates = FrameUpdates()
         val readStarted = CountDownLatch(1)
-        @Volatile var pixels = IntArray(WIDTH * HEIGHT) { 0x173859 }
+        @Volatile var pixels = IntArray(size.width * size.height) { 0x173859 }
             private set
         private val source = PipedInputStream(8192)
         private val input = DataInputStream(source)
@@ -128,6 +149,7 @@ class FramebufferUpdatesTest {
         private val worker = thread(isDaemon = true) {
             output.use { sink ->
                 updates.sendFrames(sink, object : Desktop {
+                    override val resolution = size
                     override val pixels: IntArray
                         get() = this@Writer.pixels.also { readStarted.countDown() }
                     override fun pointer(x: Int, y: Int, buttons: Int) {}

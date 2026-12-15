@@ -38,6 +38,41 @@ import javax.net.ssl.TrustManagerFactory
 
 class HostServerTest {
     @Test
+    fun nextConnectionUsesTheNewResolutionWithBothListenersRunning(): Unit = Fixture().use { fixture ->
+        fixture.startWeb().use { web ->
+            fixture.connect("size", "").use { native ->
+                val request = fixture.await { it.pending != null }.pending!!
+                fixture.sessions.decide(request.id, Remember.HOUR)
+                assertEquals(0, native.securityResult())
+                native.initialize(DesktopResolution.HD)
+                fixture.nextResolution = DesktopResolution.FULL_HD
+                native.requestUpdate(2, false, left = 1279, top = 719)
+                assertEquals(listOf(0x20, 0x10, 0, 0), native.frame(1, left = 1279, top = 719))
+            }
+            fixture.await { it.idle }
+            fixture.connectWeb(web, "size", "").use { browser ->
+                assertEquals(0, browser.securityResult())
+                browser.initialize(DesktopResolution.FULL_HD)
+                fixture.nextResolution = DesktopResolution.HD
+                browser.requestUpdate(2, false, height = 2, left = 1919, top = 1079)
+                assertEquals(listOf(0x20, 0x10, 0, 0), browser.frame(1, left = 1919, top = 1079))
+                browser.requestUpdate(2, true, height = 2, left = 1919, top = 1079)
+                browser.output.writeByte(5)
+                browser.output.writeByte(1)
+                browser.output.writeShort(1920)
+                browser.output.writeShort(1080)
+                browser.output.flush()
+                assertEquals(listOf(0x40, 0x30, 0, 0), browser.frame(1, left = 1919, top = 1079))
+            }
+            fixture.await { it.idle }
+            fixture.connect("size", "").use { native ->
+                assertEquals(0, native.securityResult())
+                native.initialize(DesktopResolution.HD)
+            }
+        }
+    }
+
+    @Test
     fun nativeViewerCanNegotiateLosslessUpdatesAndReturnToRaw(): Unit = Fixture().use { fixture ->
         fixture.connect("encoding", "").use { client ->
             val request = fixture.await { it.pending != null }.pending!!
@@ -45,17 +80,17 @@ class HostServerTest {
             assertEquals(0, client.securityResult())
             client.initialize()
             client.setEncodings(CURSOR_ENCODING, ZRLE_ENCODING, 0)
-            client.requestUpdate(WIDTH, incremental = false, height = 64)
+            client.requestUpdate(DesktopResolution.HD.width, incremental = false, height = 64)
             val input = client.input
             assertEquals(0, input.readUnsignedShort())
             assertEquals(2, input.readUnsignedShort())
             client.readCursor(bytesPerPixel = 4)
             assertEquals(0, input.readInt())
-            assertEquals(WIDTH, input.readUnsignedShort())
+            assertEquals(DesktopResolution.HD.width, input.readUnsignedShort())
             assertEquals(64, input.readUnsignedShort())
             assertEquals(ZRLE_ENCODING, input.readInt())
             val length = input.readInt()
-            assertTrue(length in 1 until WIDTH * 64 * 4)
+            assertTrue(length in 1 until DesktopResolution.HD.width * 64 * 4)
             input.skipNBytes(length.toLong())
             client.setEncodings(0)
             client.requestUpdate(1, incremental = false)
@@ -365,7 +400,7 @@ class HostServerTest {
         val lost = CompletableFuture<String>()
         val closeCount = AtomicInteger()
         val frameReads = AtomicInteger()
-        private val frame = IntArray(WIDTH * HEIGHT) { 0x001020 }
+        private val frame = IntArray(DesktopResolution.HD.width * DesktopResolution.HD.height) { 0x001020 }
 
         override val pixels: IntArray
             get() = frame.also { frameReads.incrementAndGet() }
@@ -390,6 +425,7 @@ class HostServerTest {
         val logs = HostLogs()
         val sessions = ViewerSessions(approvals, logs, events::add, approvalSeconds = approvalSeconds)
         private val serverTls = HostCertificate.serverContext(local, ca, pair.private)
+        @Volatile var nextResolution = DesktopResolution.HD
         private val desktops = DesktopFactory { onFrame ->
                 desktopCount.incrementAndGet()
                 if (desktop != null) {
@@ -398,16 +434,25 @@ class HostServerTest {
                     return@DesktopFactory desktop
                 }
                 object : Desktop {
-                    @Volatile private var image = IntArray(WIDTH * HEIGHT) { 0x001020 }
+                    override val resolution = nextResolution
+                    @Volatile private var image = IntArray(resolution.width * resolution.height) { 0x001020 }
                     private var localCursor = false
                     override val pixels: IntArray
                         get() = if (!paintCursor || localCursor) image else image.copyOf().also {
-                            DesktopCursor.paint(it, 0, 0)
+                            DesktopCursor.paint(it, resolution, 0, 0)
                         }
                     override fun useLocalCursor() { localCursor = true }
                     override fun pointer(x: Int, y: Int, buttons: Int) {
-                        check(x == 15 && y == 25 && buttons == 1)
-                        image = image.copyOf().apply { this[0] = 0x003040 }
+                        val expected = if (resolution == DesktopResolution.FULL_HD) {
+                            resolution.width - 1 to resolution.height - 1
+                        } else {
+                            15 to 25
+                        }
+                        check(x == expected.first && y == expected.second && buttons == 1)
+                        image = image.copyOf().apply {
+                            this[0] = 0x003040
+                            this[y * resolution.width + x] = 0x003040
+                        }
                         onFrame()
                     }
                     override fun key(keysym: Int, down: Boolean) {
@@ -519,10 +564,10 @@ class HostServerTest {
             return input.readInt()
         }
 
-        fun initialize() {
+        fun initialize(resolution: DesktopResolution = DesktopResolution.HD) {
             output.writeByte(1)
-            assertEquals(WIDTH, input.readUnsignedShort())
-            assertEquals(HEIGHT, input.readUnsignedShort())
+            assertEquals(resolution.width, input.readUnsignedShort())
+            assertEquals(resolution.height, input.readUnsignedShort())
             assertEquals(32, input.readUnsignedByte())
             input.skipNBytes(15)
             assertEquals("ADeskHost", input.readString())
@@ -536,11 +581,11 @@ class HostServerTest {
             output.flush()
         }
 
-        fun requestUpdate(width: Int, incremental: Boolean, height: Int = 1) {
+        fun requestUpdate(width: Int, incremental: Boolean, height: Int = 1, left: Int = 0, top: Int = 0) {
             output.writeByte(3)
             output.writeBoolean(incremental)
-            output.writeShort(0)
-            output.writeShort(0)
+            output.writeShort(left)
+            output.writeShort(top)
             output.writeShort(width)
             output.writeShort(height)
             output.flush()
@@ -564,12 +609,12 @@ class HostServerTest {
             assertEquals(listOf(0xf0, 0), mask.takeLast(2))
         }
 
-        fun frame(width: Int): List<Int> {
+        fun frame(width: Int, left: Int = 0, top: Int = 0): List<Int> {
             assertEquals(0, input.readUnsignedByte())
             input.readUnsignedByte()
             assertEquals(1, input.readUnsignedShort())
-            assertEquals(0, input.readUnsignedShort())
-            assertEquals(0, input.readUnsignedShort())
+            assertEquals(left, input.readUnsignedShort())
+            assertEquals(top, input.readUnsignedShort())
             assertEquals(width, input.readUnsignedShort())
             assertEquals(1, input.readUnsignedShort())
             assertEquals(0, input.readInt())
