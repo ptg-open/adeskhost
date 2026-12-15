@@ -37,12 +37,16 @@ The web and native VNC listeners have separate Start and Stop controls and share
 
    ```sh
    vncviewer -SecurityTypes X509Plain -X509CA ./ADeskHost-ca.pem \
-     -AutoSelect=0 -FullColor=1 -PreferredEncoding Raw 192.168.1.42::5900
+     -AutoSelect=0 -FullColor=1 -PreferredEncoding ZRLE 192.168.1.42::5900
    ```
 
    The exact address matters because the server certificate identifies the phone by its current IPv4 address. If TigerVNC reports a certificate problem, check the address and use the export from that phone. Reject unexpected certificates.
 4. Enter a username and any placeholder password, such as `unused`. Choose **Approve** on the Android device within 60 seconds. Open an installed app from the Android desktop taskbar and type into a field in that app.
 
+TigerVNC draws the pointer locally as of ADeskHost 0.4.3. You can remove temporary `-AlwaysCursor` and `-CursorType` flags from your command.
+
 The Android approval screen defaults to **Never remember**. **One hour** and **One day** let a matching username and source IP reconnect automatically until the original approval expires. The username is self-reported, and another device can share or inherit an IP address. Use **Forget** to remove a remembered pair and **Disconnect** to end the active viewer session. **Stop hosting** closes the listener and any session. Start again if the phone changes Wi-Fi or its IPv4 address.
 
 The [native Android desktop spec](specs/native-desktop-mode.md) describes the display behavior and hardware acceptance checks. The [base spec](SPEC.md) records the original baseline. Save amendments under `specs/` and leave the accepted baseline fixed.
+
+Use the [viewer responsiveness spec](specs/viewer-responsiveness.md) to collect timing logs and compare viewer latency on Android.

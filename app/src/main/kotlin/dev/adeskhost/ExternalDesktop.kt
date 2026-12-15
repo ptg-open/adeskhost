@@ -56,6 +56,7 @@ internal class ExternalDesktop(
     private var renderedFrame: IntArray? = null
     private var renderedCursor: Pair<Int, Int>? = null
     private var renderedPixels: IntArray? = null
+    @Volatile private var localCursor = false
     private val heldModifiers = mutableMapOf<Int, Int>()
     private var pointerMask = 0
     private var lastFrame = 0L
@@ -77,15 +78,20 @@ internal class ExternalDesktop(
         get() {
             // Only the RFB frame writer reads this snapshot.
             val source = checkNotNull(frame.get())
+            if (localCursor) return source
             val position = cursor.get()
             if (renderedFrame === source && renderedCursor == position) return checkNotNull(renderedPixels)
             return source.copyOf().also { pixels ->
-                drawCursor(pixels, position.first, position.second)
+                DesktopCursor.paint(pixels, position.first, position.second)
                 renderedFrame = source
                 renderedCursor = position
                 renderedPixels = pixels
             }
         }
+
+    override fun useLocalCursor() {
+        localCursor = true
+    }
 
     override fun onLost(callback: (String) -> Unit) {
         lost.thenAccept(callback)
@@ -202,6 +208,7 @@ internal class ExternalDesktop(
     }
 
     private fun monitorFrames(capture: ImageReader, handler: Handler) {
+        var captureStarted = ViewerTiming.start()
         val drain = Runnable {
             captureQueued = false
             val id = desktopId
@@ -212,6 +219,7 @@ internal class ExternalDesktop(
                         frame.set(readPixels(image))
                         if (closed.get()) return@Runnable
                         lastFrame = SystemClock.uptimeMillis()
+                        ViewerTiming.record("frame_capture", captureStarted)
                         readiness.complete(null)
                         onFrame()
                     }
@@ -223,6 +231,7 @@ internal class ExternalDesktop(
         capture.setOnImageAvailableListener({
             if (!closed.get() && !captureQueued) {
                 captureQueued = true
+                captureStarted = ViewerTiming.start()
                 val delay = (33L - (SystemClock.uptimeMillis() - lastFrame)).coerceAtLeast(0)
                 handler.postDelayed(drain, delay)
             }
@@ -285,8 +294,10 @@ internal class ExternalDesktop(
             val state = desktopPointer(pointerMask, buttons)
             pointerMask = buttons
             access.pointer(x, y, state.buttons, state.scroll)
-            val position = x to y
-            if (cursor.getAndSet(position) != position) onFrame()
+            if (!localCursor) {
+                val position = x to y
+                if (cursor.getAndSet(position) != position) onFrame()
+            }
         }
     }
 
@@ -358,17 +369,6 @@ internal class ExternalDesktop(
             Thread(work, "ADeskHost desktop lifecycle").apply { isDaemon = true }
         }
         @Volatile private var owner: WeakReference<ExternalDesktop>? = null
-
-        private fun drawCursor(pixels: IntArray, x: Int, y: Int) {
-            for (row in 0..17) {
-                val right = if (row < 12) row * 3 / 4 else 3
-                for (column in 0..right) {
-                    if (x + column >= WIDTH || y + row >= HEIGHT) continue
-                    val edge = column == 0 || column == right || row == 17
-                    pixels[(y + row) * WIDTH + x + column] = if (edge) 0 else 0xffffff
-                }
-            }
-        }
     }
 }
 

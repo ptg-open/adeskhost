@@ -38,6 +38,80 @@ import javax.net.ssl.TrustManagerFactory
 
 class HostServerTest {
     @Test
+    fun nativeViewerCanNegotiateLosslessUpdatesAndReturnToRaw(): Unit = Fixture().use { fixture ->
+        fixture.connect("encoding", "").use { client ->
+            val request = fixture.await { it.pending != null }.pending!!
+            fixture.sessions.decide(request.id, Remember.NEVER)
+            assertEquals(0, client.securityResult())
+            client.initialize()
+            client.setEncodings(CURSOR_ENCODING, ZRLE_ENCODING, 0)
+            client.requestUpdate(WIDTH, incremental = false, height = 64)
+            val input = client.input
+            assertEquals(0, input.readUnsignedShort())
+            assertEquals(2, input.readUnsignedShort())
+            client.readCursor(bytesPerPixel = 4)
+            assertEquals(0, input.readInt())
+            assertEquals(WIDTH, input.readUnsignedShort())
+            assertEquals(64, input.readUnsignedShort())
+            assertEquals(ZRLE_ENCODING, input.readInt())
+            val length = input.readInt()
+            assertTrue(length in 1 until WIDTH * 64 * 4)
+            input.skipNBytes(length.toLong())
+            client.setEncodings(0)
+            client.requestUpdate(1, incremental = false)
+            assertEquals(listOf(0x20, 0x10, 0, 0), client.frame(1))
+            client.requestUpdate(1, incremental = true)
+            client.output.writeByte(5)
+            client.output.writeByte(1)
+            client.output.writeShort(15)
+            client.output.writeShort(25)
+            client.output.flush()
+            assertEquals(listOf(0x40, 0x30, 0, 0), client.frame(1))
+        }
+    }
+
+    @Test
+    fun nativeCursorUsesClientPixelFormatAndWebKeepsThePaintedArrow(): Unit =
+        Fixture(paintCursor = true).use { fixture ->
+            fixture.connect("cursor", "").use { client ->
+                val request = fixture.await { it.pending != null }.pending!!
+                fixture.sessions.decide(request.id, Remember.HOUR)
+                assertEquals(0, client.securityResult())
+                client.initialize()
+                client.output.writeInt(0) // SetPixelFormat message and padding.
+                val rgb565 = PixelFormat(16, 16, false, 31, 63, 31, 11, 5, 0)
+                rgb565.write(client.output)
+                client.setEncodings(CURSOR_ENCODING, 0)
+                client.requestUpdate(1, false)
+                assertEquals(0, client.input.readUnsignedShort())
+                assertEquals(2, client.input.readUnsignedShort())
+                client.readCursor(bytesPerPixel = 2)
+                assertEquals(0, client.input.readInt())
+                assertEquals(1, client.input.readUnsignedShort())
+                assertEquals(1, client.input.readUnsignedShort())
+                assertEquals(0, client.input.readInt())
+                assertEquals(listOf(0x63, 0), List(2) { client.input.readUnsignedByte() })
+            }
+            fixture.await { it.idle }
+            fixture.connect("cursor", "").use { client ->
+                assertEquals(0, client.securityResult())
+                client.initialize()
+                client.requestUpdate(1, false)
+                assertEquals(listOf(0, 0, 0, 0), client.frame(1))
+            }
+            fixture.await { it.idle }
+            fixture.startWeb().use { web ->
+                fixture.connectWeb(web, "cursor", "").use { client ->
+                    assertEquals(0, client.securityResult())
+                    client.initialize()
+                    client.setEncodings(CURSOR_ENCODING, 0)
+                    client.requestUpdate(1, false)
+                    assertEquals(listOf(0, 0, 0, 0), client.frame(1))
+                }
+            }
+        }
+
+    @Test
     fun approvalGatesFrameAndInputAndRememberedReconnectSkipsApproval(): Unit = Fixture().use { fixture ->
         fixture.connect("sam", "any-password").use { client ->
             val request = fixture.await { it.pending != null }.pending!!
@@ -302,7 +376,9 @@ class HostServerTest {
         override fun close() { closeCount.incrementAndGet() }
     }
 
-    private class Fixture(approvalSeconds: Long = 8, desktop: ControlledDesktop? = null) : AutoCloseable {
+    private class Fixture(
+        approvalSeconds: Long = 8, desktop: ControlledDesktop? = null, paintCursor: Boolean = false,
+    ) : AutoCloseable {
         private val local = InetAddress.getByName("127.0.0.1") as Inet4Address
         private val pair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -322,15 +398,21 @@ class HostServerTest {
                     return@DesktopFactory desktop
                 }
                 object : Desktop {
-                    @Volatile override var pixels = IntArray(WIDTH * HEIGHT) { 0x001020 }
+                    @Volatile private var image = IntArray(WIDTH * HEIGHT) { 0x001020 }
+                    private var localCursor = false
+                    override val pixels: IntArray
+                        get() = if (!paintCursor || localCursor) image else image.copyOf().also {
+                            DesktopCursor.paint(it, 0, 0)
+                        }
+                    override fun useLocalCursor() { localCursor = true }
                     override fun pointer(x: Int, y: Int, buttons: Int) {
                         check(x == 15 && y == 25 && buttons == 1)
-                        pixels = pixels.copyOf().apply { this[0] = 0x003040 }
+                        image = image.copyOf().apply { this[0] = 0x003040 }
                         onFrame()
                     }
                     override fun key(keysym: Int, down: Boolean) {
                         check(keysym == 'a'.code && down)
-                        pixels = pixels.copyOf().apply { this[0] = 0x005060 }
+                        image = image.copyOf().apply { this[0] = 0x005060 }
                         onFrame()
                     }
                 }
@@ -446,14 +528,40 @@ class HostServerTest {
             assertEquals("ADeskHost", input.readString())
         }
 
-        fun requestUpdate(width: Int, incremental: Boolean) {
+        fun setEncodings(vararg encodings: Int) {
+            output.writeByte(2)
+            output.writeByte(0)
+            output.writeShort(encodings.size)
+            encodings.forEach(output::writeInt)
+            output.flush()
+        }
+
+        fun requestUpdate(width: Int, incremental: Boolean, height: Int = 1) {
             output.writeByte(3)
             output.writeBoolean(incremental)
             output.writeShort(0)
             output.writeShort(0)
             output.writeShort(width)
-            output.writeShort(1)
+            output.writeShort(height)
             output.flush()
+        }
+
+        fun readCursor(bytesPerPixel: Int) {
+            assertEquals(0, input.readInt())
+            val width = input.readUnsignedShort()
+            val height = input.readUnsignedShort()
+            assertEquals(9, width)
+            assertEquals(18, height)
+            assertEquals(CURSOR_ENCODING, input.readInt())
+            val pixels = List(width * height * bytesPerPixel) { input.readUnsignedByte() }
+            val white = (3 * width + 1) * bytesPerPixel
+            // In 32-bit format the unused high byte remains zero.
+            val whitePixel = if (bytesPerPixel == 4) listOf(255, 255, 255, 0) else listOf(255, 255)
+            assertEquals(whitePixel, pixels.subList(white, white + bytesPerPixel))
+            val mask = List(2 * height) { input.readUnsignedByte() }
+            assertEquals(listOf(0x80, 0), mask.take(2))
+            assertEquals(listOf(0xff, 0x80), mask.subList(22, 24))
+            assertEquals(listOf(0xf0, 0), mask.takeLast(2))
         }
 
         fun frame(width: Int): List<Int> {

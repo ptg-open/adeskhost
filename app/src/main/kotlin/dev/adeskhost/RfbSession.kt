@@ -29,6 +29,7 @@ internal interface Desktop : AutoCloseable {
     override fun close() {}
     // Published frames belong to the desktop and stay immutable.
     val pixels: IntArray
+    fun useLocalCursor() {}
     fun pointer(x: Int, y: Int, buttons: Int)
     fun key(keysym: Int, down: Boolean)
 }
@@ -65,7 +66,7 @@ internal class RfbSession(private val desktops: DesktopFactory) {
             secure.useClientMode = false
             secure.enabledProtocols = secure.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
             secure.startHandshake()
-            runApprovedSession(SocketWire(secure), sessions, slot)
+            runApprovedSession(SocketWire(secure), sessions, slot, allowLocalCursor = true)
         }
     }
 
@@ -76,7 +77,9 @@ internal class RfbSession(private val desktops: DesktopFactory) {
         runApprovedSession(wire, sessions, slot)
     }
 
-    private fun runApprovedSession(wire: RfbWire, sessions: ViewerSessions, slot: ViewerSessions.Slot) {
+    private fun runApprovedSession(
+        wire: RfbWire, sessions: ViewerSessions, slot: ViewerSessions.Slot, allowLocalCursor: Boolean = false,
+    ) {
         val input = DataInputStream(wire.input)
         val output = DataOutputStream(BufferedOutputStream(wire.output))
         val username = readUsername(input)
@@ -93,7 +96,7 @@ internal class RfbSession(private val desktops: DesktopFactory) {
         }
 
         if (!sessions.prepareDesktop(slot)) return
-        val updates = FrameUpdates()
+        val updates = FrameUpdates(allowLocalCursor)
         val desktop = try {
             desktops.create { updates.frameChanged() }
         } catch (_: RuntimeException) {
@@ -162,7 +165,15 @@ internal class RfbSession(private val desktops: DesktopFactory) {
                     input.skipNBytes(1)
                     val count = input.readUnsignedShort()
                     if (count > 256) throw IOException("Too many encodings")
-                    input.skipNBytes(count.toLong() * 4)
+                    var zrle = false
+                    var cursor = false
+                    repeat(count) {
+                        when (input.readInt()) {
+                            ZRLE_ENCODING -> zrle = true
+                            CURSOR_ENCODING -> cursor = true
+                        }
+                    }
+                    updates.setEncodings(zrle, cursor)
                 }
                 3 -> {
                     val incremental = input.readUnsignedByte() != 0
@@ -175,13 +186,18 @@ internal class RfbSession(private val desktops: DesktopFactory) {
                 4 -> {
                     val down = input.readUnsignedByte() != 0
                     input.skipNBytes(2)
-                    desktop.key(input.readInt(), down)
+                    val keysym = input.readInt()
+                    val start = ViewerTiming.start()
+                    desktop.key(keysym, down)
+                    ViewerTiming.record("key_input", start)
                 }
                 5 -> {
                     val buttons = input.readUnsignedByte()
                     val x = input.readUnsignedShort().coerceAtMost(WIDTH - 1)
                     val y = input.readUnsignedShort().coerceAtMost(HEIGHT - 1)
+                    val start = ViewerTiming.start()
                     desktop.pointer(x, y, buttons)
+                    ViewerTiming.record("pointer_input", start)
                 }
                 6 -> {
                     input.skipNBytes(3)
@@ -314,207 +330,4 @@ private fun DataOutputStream.securityFailure(reason: String) {
     writeInt(1)
     writeString(reason)
     flush()
-}
-
-private data class Region(val left: Int, val top: Int, val right: Int, val bottom: Int) {
-    val empty get() = left == right || top == bottom
-
-    fun union(other: Region) = Region(
-        minOf(left, other.left), minOf(top, other.top), maxOf(right, other.right), maxOf(bottom, other.bottom),
-    )
-}
-
-private class FrameUpdates {
-    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    private val lock = Object()
-    private var pending: Region? = null
-    private var incremental = true
-    private var format = PixelFormat.DEFAULT
-    private var formatGeneration = 0
-    private var sequence = 0L
-    private var closed = false
-    private val sent = IntArray(WIDTH * HEIGHT)
-
-    fun setFormat(value: PixelFormat) = synchronized(lock) {
-        format = value
-        formatGeneration++
-        sequence++
-        lock.notifyAll()
-    }
-
-    fun frameChanged() = synchronized(lock) {
-        sequence++
-        lock.notifyAll()
-    }
-
-    fun request(region: Region, incremental: Boolean) = synchronized(lock) {
-        pending = pending?.union(region) ?: region
-        this.incremental = this.incremental && incremental
-        sequence++
-        lock.notifyAll()
-    }
-
-    fun close() = synchronized(lock) {
-        closed = true
-        lock.notifyAll()
-    }
-
-    fun sendFrames(output: DataOutputStream, desktop: Desktop) {
-        var last = -1L
-        var lastFormatGeneration = -1
-        var lastFrameTime: Long? = null
-        try {
-            while (true) {
-                val frame = synchronized(lock) {
-                    while (!closed && (pending == null || sequence == last)) lock.wait()
-                    lastFrameTime?.let { previous ->
-                        var delay = FRAME_INTERVAL - (System.nanoTime() - previous)
-                        while (!closed && delay > 0) {
-                            TimeUnit.NANOSECONDS.timedWait(lock, delay)
-                            delay = FRAME_INTERVAL - (System.nanoTime() - previous)
-                        }
-                    }
-                    if (closed) return
-                    last = sequence
-                    val request = checkNotNull(pending)
-                    if (lastFormatGeneration != formatGeneration) {
-                        sent.fill(0)
-                        lastFormatGeneration = formatGeneration
-                    }
-                    val pixels = desktop.pixels
-                    val dirty = if (incremental && !request.empty) difference(pixels, request) else request
-                    if (dirty == null) {
-                        null
-                    } else {
-                        pending = null
-                        incremental = true
-                        Update(dirty, pixels, format)
-                    }
-                } ?: continue
-                lastFrameTime = System.nanoTime()
-                frame.write(output, sent)
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-    }
-
-    private fun difference(pixels: IntArray, area: Region): Region? {
-        var left = area.right
-        var right = area.left
-        var top = area.bottom
-        var bottom = area.top
-        for (y in area.top until area.bottom) {
-            for (x in area.left until area.right) {
-                val index = y * WIDTH + x
-                if ((pixels[index] or OPAQUE) == sent[index]) continue
-                left = minOf(left, x)
-                right = maxOf(right, x + 1)
-                top = minOf(top, y)
-                bottom = maxOf(bottom, y + 1)
-            }
-        }
-        return if (left < right) Region(left, top, right, bottom) else null
-    }
-
-    private data class Update(val region: Region, val pixels: IntArray, val format: PixelFormat) {
-        fun write(output: DataOutputStream, sent: IntArray) {
-            output.writeByte(0)
-            output.writeByte(0)
-            output.writeShort(if (region.empty) 0 else 1)
-            if (!region.empty) {
-                val width = region.right - region.left
-                output.writeShort(region.left)
-                output.writeShort(region.top)
-                output.writeShort(width)
-                output.writeShort(region.bottom - region.top)
-                output.writeInt(0) // Raw encoding.
-                val line = ByteArray(width * format.bytes)
-                for (y in region.top until region.bottom) {
-                    val start = y * WIDTH + region.left
-                    for (x in 0 until width) {
-                        val pixel = pixels[start + x]
-                        format.encode(pixel, line, x * format.bytes)
-                        sent[start + x] = pixel or OPAQUE
-                    }
-                    output.write(line)
-                }
-            }
-            output.flush()
-        }
-    }
-
-    companion object {
-        private const val OPAQUE = -0x1000000
-        private const val FRAME_INTERVAL = 33_333_333L
-    }
-}
-
-private data class PixelFormat(
-    val bits: Int,
-    val depth: Int,
-    val bigEndian: Boolean,
-    val red: Int,
-    val green: Int,
-    val blue: Int,
-    val redShift: Int,
-    val greenShift: Int,
-    val blueShift: Int,
-) {
-    val bytes get() = bits / 8
-
-    fun encode(pixel: Int, target: ByteArray, offset: Int) {
-        val r = (((pixel ushr 16) and 255) * red / 255) shl redShift
-        val g = (((pixel ushr 8) and 255) * green / 255) shl greenShift
-        val b = ((pixel and 255) * blue / 255) shl blueShift
-        val packed = r or g or b
-        for (index in 0 until bytes) {
-            val shift = if (bigEndian) (bytes - 1 - index) * 8 else index * 8
-            target[offset + index] = (packed ushr shift).toByte()
-        }
-    }
-
-    fun write(out: DataOutputStream) {
-        out.writeByte(bits)
-        out.writeByte(depth)
-        out.writeBoolean(bigEndian)
-        out.writeBoolean(true)
-        out.writeShort(red)
-        out.writeShort(green)
-        out.writeShort(blue)
-        out.writeByte(redShift)
-        out.writeByte(greenShift)
-        out.writeByte(blueShift)
-        out.write(byteArrayOf(0, 0, 0))
-    }
-
-    companion object {
-        val DEFAULT = PixelFormat(32, 24, false, 255, 255, 255, 16, 8, 0)
-
-        fun read(input: DataInputStream): PixelFormat {
-            val bits = input.readUnsignedByte()
-            val depth = input.readUnsignedByte()
-            val bigEndian = input.readBoolean()
-            val trueColor = input.readBoolean()
-            val maxima = IntArray(3) { input.readUnsignedShort() }
-            val shifts = IntArray(3) { input.readUnsignedByte() }
-            input.skipNBytes(3)
-            if (!trueColor || bits !in listOf(8, 16, 32) || depth !in 1..bits) {
-                throw IOException("Unsupported pixel format")
-            }
-            var occupied = 0L
-            for (index in maxima.indices) {
-                val max = maxima[index]
-                val shift = shifts[index]
-                if (max == 0 || max and (max + 1) != 0 || shift >= bits) {
-                    throw IOException("Invalid color channel")
-                }
-                val mask = max.toLong() shl shift
-                if (mask shr bits != 0L || mask and occupied != 0L) throw IOException("Invalid color shift")
-                occupied = occupied or mask
-            }
-            if (java.lang.Long.bitCount(occupied) > depth) throw IOException("Invalid pixel depth")
-            return PixelFormat(bits, depth, bigEndian, maxima[0], maxima[1], maxima[2], shifts[0], shifts[1], shifts[2])
-        }
-    }
 }
